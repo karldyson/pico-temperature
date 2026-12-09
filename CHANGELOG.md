@@ -4,6 +4,18 @@ All notable changes to this project are recorded here. Version numbers are the `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/): a major bump means a breaking change to the packet format or the config.
 
+## [3.1.0] - 2026-12-09
+
+### Changed
+- DS18B20 probes are now read by kdmp's driver instead of itk_pico's `temperature.py`. Packets, `config.py` settings and sensor IDs are unchanged.
+  - **Faster:** all the probes on a pin measure at once, so a read takes about 0.75 s however many probes there are. Before, it took 1 s per probe.
+  - **Bad readings are dropped:** a probe whose reading fails (I/O error, CRC failure, or 85.0 °C, the value a probe holds before it has measured anything) is retried once, then left out. The other probes still send. Before, one CRC failure lost every probe's reading for that round, and 85.0 °C was sent as a real temperature.
+  - **Recovers without a reboot:** if no probe is found at boot, the unit keeps running and searches the bus again every 10th round, so a probe that's plugged in later is picked up.
+- DS18S20 and DS1822 probes are recognised, with `model` set to `ds18s20` or `ds1822`. They publish `temperature` by default, like the DS18B20.
+
+### Notes
+- Requires kdmp 0.3.0 (`v0.3.0`). Copy `kdmp/sensors/ds18b20.py` to units. `itk_pico/temperature.py` is no longer used and can be deleted from them.
+
 ## [3.0.0] - 2026-11-25
 
 ### ⚠️ Breaking
@@ -92,6 +104,7 @@ First versioned release.
   - Optional IoTPlotter feed.
   - Added the README, the Apache 2.0 licence and the `itk_pico` submodule.
 
+[3.1.0]: https://github.com/karldyson/pico-temperature/compare/v3.0.0...v3.1.0
 [3.0.0]: https://github.com/karldyson/pico-temperature/compare/v2.1.0...v3.0.0
 [2.1.0]: https://github.com/karldyson/pico-temperature/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/karldyson/pico-temperature/compare/v1.0.1...v2.0.0
