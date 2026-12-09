@@ -56,7 +56,6 @@ The SCD4x can share a bus with an SHT3x (addresses 0x62 and 0x44 don't clash). S
 1. Copy the following from this repo to your Pico
    - `main.py`
    - `config.py`
-   - `itk_pico/temperature.py`
    - `itk_pico/wifi.py`
    - `itk_pico/logger.py`
    - `kdmp/__init__.py`
@@ -65,6 +64,7 @@ The SCD4x can share a bus with an SHT3x (addresses 0x62 and 0x44 don't clash). S
    - `kdmp/sensors/base.py`
    - `kdmp/sensors/sht3x.py`
    - `kdmp/sensors/scd4x.py`
+   - `kdmp/sensors/ds18b20.py`
 
 2. Configure your settings in `config.py`:
    ```python
@@ -125,7 +125,7 @@ Each sensor publishes a default set of quantities based on its model:
 
 | Model | Published by default |
 |---|---|
-| `ds18b20` | `temperature` |
+| `ds18b20` / `ds18s20` / `ds1822` | `temperature` |
 | `sht30` / `sht31` / `sht35` | `temperature`, `humidity` |
 | `scd40` / `scd41` / `scd43` | `co2` |
 
@@ -206,7 +206,7 @@ The system sends one JSON message per sensor reading via UDP multicast. A packet
 ```
 
 - `type`: `"reading"`. Firmware older than 2.0.0 sends `"temperature"` and has no `model`, `humidity` or `fw` fields.
-- `model`: `"ds18b20"`, `"sht30"` (or `sht31`/`sht35`), or `"scd40"`/`"scd41"`/`"scd43"` (`"scd4x"` if the variant couldn't be read)
+- `model`: `"ds18b20"` (or `ds18s20`/`ds1822`), `"sht30"` (or `sht31`/`sht35`), or `"scd40"`/`"scd41"`/`"scd43"` (`"scd4x"` if the variant couldn't be read)
 - `temperature` / `humidity`: With the configured offsets applied, rounded to 2 decimal places. Present only if the sensor publishes them. **From 3.0.0, `temperature` isn't guaranteed**: an SCD4x packet carries only `co2` by default.
 - `co2`: CO2 in ppm (integer), present only if published (from 3.0.0).
 - `offset` / `rh_offset`: The offsets that were applied, so a receiver can recover the raw values. Present only alongside `temperature` / `humidity` respectively.
@@ -252,9 +252,8 @@ pico-temperature/
 ├── config.py            # Configuration settings
 ├── kdmp/               # Reusable MicroPython package (submodule): logging, sensors
 │   ├── log.py
-│   └── sensors/        # base.py (driver interface), sht3x.py, scd4x.py
+│   └── sensors/        # base.py (driver interface), sht3x.py, scd4x.py, ds18b20.py
 ├── itk_pico/           # ITK Pico MicroPython framework (being phased out)
-│   ├── temperature.py   # DS18B20 sensor interface
 │   ├── wifi.py         # WiFi connectivity
 │   ├── logger.py       # Logging utilities
 │   └── ...

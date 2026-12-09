@@ -23,6 +23,8 @@ from itk_pico.wifi import WiFi
 from itk_pico.logger import Logger
 from kdmp.sensors.sht3x import SHT3x
 from kdmp.sensors.scd4x import SCD4x
+from kdmp.sensors.ds18b20 import DS18B20
+from onewire import OneWire
 from time import sleep
 import json
 import os
@@ -66,43 +68,6 @@ def multicast(message_dict):
 	# end of multicast
 
 
-class DS18B20Bus:
-	"""Temporary adapter giving itk_pico's TemperatureSensor the
-	kdmp.sensors driver interface (ids() / read() -> list of readings).
-	Goes away when DS18B20 support is migrated into kdmp."""
-
-	model = "ds18b20"
-	quantities = ("temperature",)
-
-	def __init__(self, pin):
-		self._sensor = None
-		try:
-			from itk_pico.temperature import TemperatureSensor
-			self._sensor = TemperatureSensor(pin)
-		except Exception as e:
-			_log.error("1-Wire on GPIO %s: %s", pin, e)
-
-	def ids(self):
-		if self._sensor is None:
-			return []
-		return list(self._sensor.get_device_friendly_names().keys())
-
-	def read(self):
-		if self._sensor is None:
-			return []
-		try:
-			temps = self._sensor.get_temperatures()
-		except Exception as e:
-			_log.error("1-Wire read failed: %s", e)
-			return []
-		readings = []
-		for sensor_id, t in temps.items():
-			if t is None:
-				continue
-			readings.append({"sensor": sensor_id, "model": self.model, "temperature": t})
-		return readings
-
-
 # One I2C object per controller. Initialising the same controller twice
 # with different pins silently re-maps it, so sensors sharing a
 # controller must share its pins and its I2C object.
@@ -138,7 +103,10 @@ def build_drivers():
 		onewire = {"pin": getattr(config, "GPIO_PIN", 15)}
 	if onewire:
 		_log.info("1-Wire enabled on GPIO %s", onewire["pin"])
-		drivers.append((DS18B20Bus(onewire["pin"]), onewire.get("name")))
+		try:
+			drivers.append((DS18B20(OneWire(Pin(onewire["pin"]))), onewire.get("name")))
+		except Exception as e:
+			_log.error("DS18B20 init failed: %s", e)
 
 	# SHT3x: absent/None => disabled
 	sht = getattr(config, "SHT3X", None)
@@ -174,6 +142,8 @@ def build_drivers():
 QUANTITIES = ("temperature", "humidity", "co2")
 DEFAULT_PUBLISH = {
 	"ds18b20": ("temperature",),
+	"ds18s20": ("temperature",),
+	"ds1822": ("temperature",),
 	"sht30": ("temperature", "humidity"),
 	"sht31": ("temperature", "humidity"),
 	"sht35": ("temperature", "humidity"),
@@ -267,7 +237,7 @@ def check_locations():
 # Bump this by hand whenever main.py or a deployed itk_pico/*.py or
 # kdmp/*.py file changes, before redeploying to units. Sent in every UDP
 # message so unit versions can be tracked without consoling into each device.
-VERSION = "3.0.0"
+VERSION = "3.1.0"
 
 # MicroPython release, also sent in every UDP message
 FW = os.uname().release
