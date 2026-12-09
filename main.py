@@ -19,8 +19,8 @@ from kdmp import log
 log.set_level(getattr(config, "LOG_LEVEL", "info"))
 _log = log.get("main")
 
-from itk_pico.wifi import WiFi
-from itk_pico.logger import Logger
+from kdmp.net.wifi import WiFi
+from kdmp.net.udp import Multicast, Unicast
 from kdmp.sensors.sht3x import SHT3x
 from kdmp.sensors.scd4x import SCD4x
 from kdmp.sensors.ds18b20 import DS18B20
@@ -28,44 +28,40 @@ from onewire import OneWire
 from time import sleep
 import json
 import os
-import socket
 from machine import Pin, I2C, WDT
-
-# itk_pico (Wi-Fi) still logs via its own Logger; keep it in step with
-# our level until Wi-Fi handling moves into kdmp.
-Logger.set_enabled(log.get_level() <= log.INFO)
 
 ## Sub routines ##
 
-def multicast(message_dict):
-	# ...and encode it into JSON
-	message = json.dumps(message_dict)
+def build_senders():
+	"""The UDP senders config enables, like build_drivers() for sensors.
+	MULTICAST: absent => on, using MCAST_GROUP / UDP_PORT (older config
+	files); None => off. UNICAST: absent/None => off; one dict or a list.
+	A bad entry (e.g. a hostname) is logged as an error and skipped."""
+	senders = []
 
-	sock = None
+	mc = getattr(config, "MULTICAST", "absent")
+	if mc == "absent":
+		mc = {"group": getattr(config, "MCAST_GROUP", "239.0.0.1"), "port": getattr(config, "UDP_PORT", 11235)}
+	if mc:
+		try:
+			senders.append(Multicast(mc["group"], mc["port"], ttl=mc.get("ttl", 1)))
+		except Exception as e:
+			_log.error("MULTICAST %s: %s; not sending multicast", mc, log.err(e))
 
-	try:
+	uc = getattr(config, "UNICAST", None)
+	if isinstance(uc, dict):
+		uc = [uc]
+	for dest in uc or []:
+		try:
+			senders.append(Unicast(dest["host"], dest["port"]))
+		except Exception as e:
+			_log.error("UNICAST %s: %s; skipping it", dest, log.err(e))
 
-		# create the UDP socket
-		sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-
-		# ...and turn it into a multicast packet
-		if hasattr(socket, "IP_MULTICAST_TTL"):
-			sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
-
-		# send the packet to the network
-		sock.sendto(message, (config.MCAST_GROUP, config.UDP_PORT))
-		_log.debug("sent multicast to %s:%s :: %s", config.MCAST_GROUP, config.UDP_PORT, message)
-	except OSError as e:
-		_log.warning("multicast send failed: %s", e)
-	finally:
-		if sock is not None:
-			try:
-				# ...and close the socket
-				sock.close()
-			except OSError:
-				pass
-
-	# end of multicast
+	if senders:
+		_log.info("Sending to: %s", ", ".join(s.describe() for s in senders))
+	else:
+		_log.warning("No UDP destinations enabled in config: readings will be logged but not sent")
+	return senders
 
 
 # One I2C object per controller. Initialising the same controller twice
@@ -234,10 +230,9 @@ def check_locations():
 
 ## Main code ##
 
-# Bump this by hand whenever main.py or a deployed itk_pico/*.py or
-# kdmp/*.py file changes, before redeploying to units. Sent in every UDP
+# Bump this by hand whenever main.py or a deployed kdmp/*.py file changes, before redeploying to units. Sent in every UDP
 # message so unit versions can be tracked without consoling into each device.
-VERSION = "3.1.0"
+VERSION = "3.2.0"
 
 # MicroPython release, also sent in every UDP message
 FW = os.uname().release
@@ -264,6 +259,9 @@ for driver, fallback_name in drivers:
 	for sensor_id in driver.ids():
 		resolve(sensor_id, fallback_name, driver.model, driver.quantities)
 check_locations()
+
+# the UDP destinations config enables (multicast and/or unicast)
+senders = build_senders()
 
 # Initialise the WiFi
 wifi = WiFi()
@@ -322,9 +320,11 @@ while True:
 			sent = [q for q in QUANTITIES if q in message_dict]
 			_log.debug("Sensor %s (%s, %s): %s -> published: %s", sensor_id, cfg["name"], reading["model"], ", ".join(parts), ", ".join(sent) or "nothing")
 
-			# and multicast it, unless there's nothing to send
+			# and send it to every destination, unless there's nothing to send
 			if sent:
-				multicast(message_dict)
+				message = json.dumps(message_dict)
+				for sender in senders:
+					sender.send(message)
 			else:
 				_log.debug("Sensor %s: nothing to publish, no packet sent", sensor_id)
 

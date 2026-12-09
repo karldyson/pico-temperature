@@ -8,8 +8,18 @@ WDT_TIMEOUT_MS = 16000    # RP2040 hardware WDT max is ~8388ms, RP2350 is double
 # attached; "warning" or "off" for production. Absent => "info".
 LOG_LEVEL = "info"
 
-UDP_PORT = 11235
-MCAST_GROUP = "239.0.0.1"
+# Where readings are sent. Turn on either or both.
+# Addresses must be IP addresses (IPv4 or IPv6), not hostnames.
+#
+# Multicast: None to turn off. If MULTICAST is missing, the unit uses the
+# older MCAST_GROUP / UDP_PORT settings instead (default 239.0.0.1:11235).
+# "ttl" (optional, default 1) limits how far the packets travel (IPv4 only).
+MULTICAST = {"group": "239.0.0.1", "port": 11235}
+#
+# Unicast: None (or missing) to turn off. One destination, or a list.
+UNICAST = None
+# UNICAST = {"host": "192.0.2.10", "port": 11235}
+# UNICAST = [{"host": "192.0.2.10", "port": 11235}, {"host": "2001:db8::10", "port": 11235}]
 
 SLEEP = 10
 
