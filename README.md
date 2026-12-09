@@ -1,12 +1,12 @@
 # Pico Temperature Monitor
 
-A Raspberry Pi Pico-based temperature monitoring system that reads from DS18B20 temperature sensors, SHT3x temperature + humidity sensors and/or SCD4x CO2 sensors and broadcasts the data via UDP multicast. To log or graph the data in a service such as IoTPlotter, Prometheus or a database, run a receiver on the network that listens for the UDP packets and forwards them.
+A Raspberry Pi Pico-based temperature monitoring system that reads from DS18B20 temperature sensors, SHT3x temperature + humidity sensors and/or SCD4x CO2 sensors and sends the readings over UDP, by multicast and/or unicast. To log or graph the data in a service such as IoTPlotter, Prometheus or a database, run a receiver on the network that listens for the UDP packets and forwards them.
 
 ## Features
 
 - **Multi-sensor support**: Automatically detects and reads from multiple DS18B20 temperature sensors
 - **WiFi connectivity**: Connects to WiFi networks with automatic reconnection
-- **UDP multicast**: Broadcasts sensor readings (temperature, humidity and CO2, as configured) to the local network
+- **UDP multicast and unicast**: Sends sensor readings (temperature, humidity and CO2, as configured) to a multicast group, to particular hosts, or both, over IPv4 or IPv6
 - **Configurable sensors**: Custom names and calibration offsets for each sensor
 - **Humidity**: Optional SHT3x (SHT30/31/35) temperature + humidity probe over I2C
 - **CO2**: Optional Sensirion SCD4x (SCD40/41/43) CO2 sensor over I2C
@@ -56,15 +56,18 @@ The SCD4x can share a bus with an SHT3x (addresses 0x62 and 0x44 don't clash). S
 1. Copy the following from this repo to your Pico
    - `main.py`
    - `config.py`
-   - `itk_pico/wifi.py`
-   - `itk_pico/logger.py`
    - `kdmp/__init__.py`
    - `kdmp/log.py`
+   - `kdmp/net/__init__.py`
+   - `kdmp/net/wifi.py`
+   - `kdmp/net/udp.py`
    - `kdmp/sensors/__init__.py`
    - `kdmp/sensors/base.py`
    - `kdmp/sensors/sht3x.py`
    - `kdmp/sensors/scd4x.py`
    - `kdmp/sensors/ds18b20.py`
+
+   Units updated from firmware before 3.2.0 can delete their `itk_pico/` folder: nothing uses it any more.
 
 2. Configure your settings in `config.py`:
    ```python
@@ -73,8 +76,8 @@ The SCD4x can share a bus with an SHT3x (addresses 0x62 and 0x44 don't clash). S
    ONEWIRE = {"pin": 15}  # Pin connected to DS18B20 data line; None to disable
    SHT3X = None           # or {"i2c": 1, "sda": 26, "scl": 27, "addr": 0x44}
    SCD4X = None           # or {"i2c": 0, "sda": 20, "scl": 21, "addr": 0x62}
-   UDP_PORT = 11235
-   MCAST_GROUP = "239.0.0.1"
+   MULTICAST = {"group": "239.0.0.1", "port": 11235}  # None to turn off
+   UNICAST = None         # or {"host": "192.0.2.10", "port": 11235}
    SLEEP = 10  # Seconds between readings
    ```
 
@@ -180,11 +183,11 @@ LOG_LEVEL = "info"   # "debug" with a console attached; "warning" or "off" in pr
    - Scan for the configured sensors (DS18B20, SHT3x and/or SCD4x)
    - Connect to WiFi
    - Read the sensors every 10 seconds (configurable)
-   - Send data to the network via UDP multicast
+   - Send each reading to every enabled destination (multicast and/or unicast)
 
 ## Data Format
 
-The system sends one JSON message per sensor reading via UDP multicast. A packet carries only the quantities that sensor publishes:
+The system sends one JSON message per sensor reading over UDP, to each enabled destination. A packet carries only the quantities that sensor publishes:
 
 ```json
 {
@@ -217,9 +220,22 @@ Firmware before 2.1.0 also sent `"type": "status"` packets carrying IoTPlotter f
 
 ## Network Configuration
 
-- **UDP Port**: 11235 (configurable)
-- **Multicast Group**: 239.0.0.1 (configurable)
-- **Broadcast Interval**: 10 seconds (configurable)
+Readings go to every destination you turn on: a multicast group, one or more hosts by unicast, or both. Each packet is the same; only where it goes differs.
+
+```python
+# Multicast. None to turn off.
+MULTICAST = {"group": "239.0.0.1", "port": 11235}           # optional "ttl", default 1
+
+# Unicast. None (or missing) to turn off. One destination, or a list.
+UNICAST = {"host": "192.0.2.10", "port": 11235}
+UNICAST = [{"host": "192.0.2.10", "port": 11235}, {"host": "2001:db8::10", "port": 11235}]
+```
+
+- **Use IP addresses, not hostnames.** That way a send never has to wait for a DNS lookup. A hostname is logged as an error at boot, and that destination is skipped.
+- **IPv6 works** for both multicast (an `ff..` group such as `ff15::99`) and unicast, on boards whose MicroPython supports it. The Pico 2 W with MicroPython 1.29 does. `ttl` only applies to IPv4.
+- **Older config files** without `MULTICAST` still work. The unit multicasts to `MCAST_GROUP` / `UDP_PORT` (default 239.0.0.1:11235), as before.
+- **At boot** the log shows where readings will go, e.g. `Sending to: multicast 239.0.0.1:11235, unicast 192.0.2.10:11235`. If nothing is turned on, it warns that readings will be logged but not sent.
+- **Interval:** every `SLEEP` seconds (10 by default).
 
 ## Troubleshooting
 
@@ -240,7 +256,9 @@ Firmware before 2.1.0 also sent `"type": "status"` packets carrying IoTPlotter f
 - Its temperature reads a few degrees high for a minute or two after start-up (self-heating). That's one reason it publishes only CO2 by default.
 
 ### No UDP data received
-- Verify multicast group and port settings
+- Check the `Sending to:` line in the boot log, and look for errors about `MULTICAST` or `UNICAST`
+- Verify the multicast group, host addresses and ports
+- A receiver that only listens on IPv4 won't get packets sent to an IPv6 address
 - Check firewall settings on receiving devices
 - Ensure devices are on the same network
 
@@ -250,13 +268,10 @@ Firmware before 2.1.0 also sent `"type": "status"` packets carrying IoTPlotter f
 pico-temperature/
 ├── main.py              # Main application entry point
 ├── config.py            # Configuration settings
-├── kdmp/               # Reusable MicroPython package (submodule): logging, sensors
+├── kdmp/               # Reusable MicroPython package (submodule): logging, sensors, networking
 │   ├── log.py
+│   ├── net/            # wifi.py (Wi-Fi), udp.py (multicast and unicast senders)
 │   └── sensors/        # base.py (driver interface), sht3x.py, scd4x.py, ds18b20.py
-├── itk_pico/           # ITK Pico MicroPython framework (being phased out)
-│   ├── wifi.py         # WiFi connectivity
-│   ├── logger.py       # Logging utilities
-│   └── ...
 └── README.md           # This file
 ```
 
@@ -264,7 +279,7 @@ pico-temperature/
 
 Copyright (c) 2025 Karl Dyson
 
-This project is based on the ITK Pico MicroPython framework by Eugene Tkachenko.
+This project started out on the ITK Pico MicroPython framework by Eugene Tkachenko ([@itkacher](https://www.youtube.com/@itkacher)), which inspired it and gave it its start. Many thanks to Eugene. From 3.2.0 the project uses only its own `kdmp` package, so `itk_pico` is no longer included.
 
 ## License
 

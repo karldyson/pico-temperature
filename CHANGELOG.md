@@ -4,6 +4,28 @@ All notable changes to this project are recorded here. Version numbers are the `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/): a major bump means a breaking change to the packet format or the config.
 
+## [3.2.0] - 2026-12-09
+
+### Added
+- **Unicast sending.** Readings can now go straight to one or more hosts, as well as to (or instead of) the multicast group. Turn each on in `config.py`:
+  - `MULTICAST = {"group": "239.0.0.1", "port": 11235}`, with an optional `"ttl"`. `None` turns multicast off.
+  - `UNICAST = {"host": "192.0.2.10", "port": 11235}`, or a list of them. Missing or `None` means off.
+- **IPv6.** Both kinds of destination can be IPv6 addresses (for example `ff15::99` for multicast) on boards that support it. The Pico 2 W with MicroPython 1.29 does.
+- The boot log shows where readings will go, e.g. `Sending to: multicast 239.0.0.1:11235, unicast 192.0.2.10:11235`. The Wi-Fi log now shows the unit's IPv6 addresses as well as its IPv4 one.
+
+### Changed
+- Wi-Fi and UDP sending now come from kdmp's new `kdmp.net` module, instead of itk_pico's `wifi.py` and the `multicast()` function in `main.py`. The protections are the same: connects always time out, the watchdog keeps being fed, and a failed send never stops the main loop.
+- Destinations must be IP addresses. A hostname is logged as an error at boot and that destination is skipped, so a send never waits on a DNS lookup.
+
+### Removed
+- The `itk_pico` submodule. Nothing uses it any more. Units can delete their `itk_pico/` folder.
+
+### Notes
+- **Packets are unchanged.**
+- **Older `config.py` files still work.** Without a `MULTICAST` setting, the unit multicasts to `MCAST_GROUP` / `UDP_PORT` as before.
+- Requires kdmp 0.4.0 (`v0.4.0`). Copy `kdmp/net/` (`__init__.py`, `wifi.py`, `udp.py`), plus the updated `kdmp/log.py`, `kdmp/__init__.py` and `kdmp/sensors/ds18b20.py`, to units.
+- **The exporter only listens on IPv4.** To feed it, use an IPv4 multicast group or the exporter's IPv4 address. Its own listening address already accepts unicast packets as well as multicast.
+
 ## [3.1.0] - 2026-12-09
 
 ### Changed
@@ -104,6 +126,7 @@ First versioned release.
   - Optional IoTPlotter feed.
   - Added the README, the Apache 2.0 licence and the `itk_pico` submodule.
 
+[3.2.0]: https://github.com/karldyson/pico-temperature/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/karldyson/pico-temperature/compare/v3.0.0...v3.1.0
 [3.0.0]: https://github.com/karldyson/pico-temperature/compare/v2.1.0...v3.0.0
 [2.1.0]: https://github.com/karldyson/pico-temperature/compare/v2.0.0...v2.1.0
