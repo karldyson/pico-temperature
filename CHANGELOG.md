@@ -4,6 +4,19 @@ All notable changes to this project are recorded here. Version numbers are the `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/): a major bump means a breaking change to the packet format or the config.
 
+## [3.3.0] - 2026-12-11
+
+### Fixed
+- **SCD4x: detect and recover from a sensor that stops measuring.** A sensor can drop out of measuring and then just report "no new data", with no error. Before, the unit stopped sending CO2 for good and logged nothing at the normal log level. Now, about 15 s with no new data counts as a stall. The firmware then tries, in turn: restart (twice), `reinit`, then `power_down` (SCD41/SCD43). Each step is a warning. Needs kdmp 0.5.0.
+
+### Added
+- **Event packets** (`"type": "event"`), sent to the same destinations as readings: `stall`, `attempt`, `failed` and `recovered`, with the action tried (`restart`, `reinit`, `power_down`). Receivers that only want readings should ignore other packet types. See the README's "Event packets" section.
+- **Log file on flash**, on by default at `/log.txt`. It keeps warnings and errors, one line per boot (firmware, reset cause, uptime) and the SCD4x's setup results. At 8 KB it's renamed to `/log.1.txt`. Change it with `LOG_FILE` and `LOG_FILE_MAX` in `config.py`; `LOG_FILE = None` turns it off. Read it with `mpremote cat :log.txt`.
+
+### Upgrading
+- Copy the updated `main.py` and the kdmp files (`kdmp/log.py`, `kdmp/sensors/*.py`).
+- `config.py` needs no change. Without `LOG_FILE`, the log file is on.
+
 ## [3.2.0] - 2026-12-09
 
 ### Added
@@ -126,6 +139,7 @@ First versioned release.
   - Optional IoTPlotter feed.
   - Added the README, the Apache 2.0 licence and the `itk_pico` submodule.
 
+[3.3.0]: https://github.com/karldyson/pico-temperature/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/karldyson/pico-temperature/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/karldyson/pico-temperature/compare/v3.0.0...v3.1.0
 [3.0.0]: https://github.com/karldyson/pico-temperature/compare/v2.1.0...v3.0.0

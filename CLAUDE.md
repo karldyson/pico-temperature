@@ -28,20 +28,20 @@ pico-temperature/
 
 There is no build step. Files are copied directly onto the Pico's MicroPython filesystem (see `README.md` Installation section for the exact file list: `main.py`, `config.py`, `kdmp/__init__.py`, `kdmp/log.py`, `kdmp/net/*.py` and `kdmp/sensors/*.py`). Before copying changed code to a unit, **bump `VERSION` in `main.py`** — it's sent in every UDP message specifically so units can be identified by firmware version without physically consoling into them (e.g. via a Prometheus label sourced from the UDP collector).
 
-`config.py` holds **per-device** settings, not code version info: Wi-Fi credentials (`SSID`/`PSK`), `LOG_LEVEL`, sensor buses (`ONEWIRE = {"pin": 15}`, where absent means enabled on `GPIO_PIN` and `None` means off; `SHT3X = {...}` and `SCD4X = {...}`, where absent or `None` means off), per-sensor names/offsets/`rh_offset`/`publish` (`SENSOR` dict, keyed by DS18B20 ROM ID, SHT3x serial or SCD4x serial), and where readings go: `MULTICAST = {"group", "port", "ttl"}` (absent means on, using the older `MCAST_GROUP`/`UDP_PORT`; `None` means off) and `UNICAST` (one `{"host", "port"}` dict or a list of them; absent or `None` means off). Destinations must be IP addresses, never hostnames. Older per-device configs may still contain the removed feed settings (`BASE_URL`, `API_KEY`, `FEED_ID`, `FEED_ENABLED`, `PICO_NAME`). Nothing reads them any more, so they're harmless.
+`config.py` holds **per-device** settings, not code version info: Wi-Fi credentials (`SSID`/`PSK`), `LOG_LEVEL`, `LOG_FILE`/`LOG_FILE_MAX`, sensor buses (`ONEWIRE = {"pin": 15}`, where absent means enabled on `GPIO_PIN` and `None` means off; `SHT3X = {...}` and `SCD4X = {...}`, where absent or `None` means off), per-sensor names/offsets/`rh_offset`/`publish` (`SENSOR` dict, keyed by DS18B20 ROM ID, SHT3x serial or SCD4x serial), and where readings go: `MULTICAST = {"group", "port", "ttl"}` (absent means on, using the older `MCAST_GROUP`/`UDP_PORT`; `None` means off) and `UNICAST` (one `{"host", "port"}` dict or a list of them; absent or `None` means off). Destinations must be IP addresses, never hostnames. Older per-device configs may still contain the removed feed settings (`BASE_URL`, `API_KEY`, `FEED_ID`, `FEED_ENABLED`, `PICO_NAME`). Nothing reads them any more, so they're harmless.
 
 ## Architecture / boot flow
 
 No `boot.py` — MicroPython runs `main.py` on power-up directly.
 
-1. `kdmp.log.set_level(config.LOG_LEVEL)` runs first.
+1. `kdmp.log.set_level(config.LOG_LEVEL)` runs first, then `log.set_file()` (`LOG_FILE`: absent means `/log.txt`, `None` means off; `LOG_FILE_MAX` default 8192). After `VERSION`/`FW`, one `record()` boot line goes to the file: firmware, MicroPython, `machine.reset_cause()` name, and board uptime (a large uptime means a soft reset).
 2. LED (`Pin("LED", Pin.OUT)`) and hardware watchdog (`WDT(timeout=config.WDT_TIMEOUT_MS)`, or disabled if `WDT_TIMEOUT_MS <= 0`) are initialised.
 3. `build_drivers()` creates only the buses that config enables (`kdmp.sensors.ds18b20.DS18B20` on `OneWire(Pin(pin))`, then `kdmp.sensors.sht3x.SHT3x`, then `kdmp.sensors.scd4x.SCD4x`; each in a try/except). The DS18B20 driver doesn't raise when it finds no probes: it searches again every 10th read. I2C objects come from `_get_i2c()`, which keeps one per controller: sensors on the same controller share it, and a second pin pair on a controller in use is an error and that sensor is skipped (re-initialising a controller with other pins silently re-maps it).
 4. `resolve()` maps each ID to a name, offsets and a `publish` set from `config.SENSOR`. The name precedence is `SENSOR[id]`, then the driver's fallback `name`, then `SENSOR["default"]`, then `DefaultSensor<n>`. `publish` is `SENSOR[id]["publish"]` if set (unknown names warned and ignored), else `DEFAULT_PUBLISH[model]` in `main.py`, else everything the driver measures (`driver.quantities`); it's always limited to what the sensor measures.
 5. `check_locations()`: a `name` is a **location**, not a probe. Each quantity at a location must come from exactly one sensor. A clash is logged as an error naming every sensor involved (both keep sending), and one info line per location shows where each value comes from.
 6. `build_senders()` creates a `kdmp.net.udp.Multicast` and/or `Unicast` sender for each enabled destination, the same way `build_drivers()` does for sensors. A bad entry, such as a hostname, is logged as an error and skipped. It logs `Sending to: ...`, or warns if nothing is enabled.
 7. Initial Wi-Fi connect loop (`kdmp.net.wifi.WiFi`): `wifi.connect(...)` with a bounded `timeout`, retried every 5s on failure (feeding the watchdog between attempts) — never blocks forever.
-8. Main `while True:` loop: feed watchdog → LED on → `wifi.try_reconnect_if_lost(...)` (which also logs IPv6 addresses when they change) → for each driver, feed the watchdog and call `read()` → debug-log every measured quantity, then send one packet per reading to every sender (`type: "reading"`) with only the published quantities, or nothing if none are published → LED off → sleep, chunked into ~1s increments (feeding the watchdog each chunk).
+8. Main `while True:` loop: feed watchdog → LED on → `wifi.try_reconnect_if_lost(...)` (which also logs IPv6 addresses when they change) → for each driver, feed the watchdog and call `read()` → debug-log every measured quantity, then send one packet per reading to every sender (`type: "reading"`) with only the published quantities, or nothing if none are published → `send_events()` sends whatever the driver queued in `events()` as `type: "event"` packets → LED off → sleep, chunked into ~1s increments (feeding the watchdog each chunk).
 
 ## Known gotchas (from a field Wi-Fi-hang investigation)
 
@@ -49,14 +49,15 @@ No `boot.py` — MicroPython runs `main.py` on power-up directly.
 - **Never call `wifi.connect()` or `wifi.try_reconnect_if_lost()` without a timeout**, and don't reintroduce an unbounded connect-wait loop.
 - The RP2040 hardware watchdog's max timeout is ~8388ms (RP2350 is ~16777ms); `config.WDT_TIMEOUT_MS` must respect whichever chip is in use. Any section that can run longer than that must periodically call `wdt.feed()` — this is why the end-of-loop `sleep(config.SLEEP)` is chunked into 1s increments rather than a single `sleep()` call.
 - `wdt` can be `None` (when `config.WDT_TIMEOUT_MS <= 0`) — always guard `wdt.feed()` calls with `if wdt is not None:`.
-- The SCD4x NACKs everything if left in a bad state until it's **fully power-cycled**; a soft reset doesn't remove its power. The kdmp driver re-initialises after repeated failures and logs that a power cycle may be needed.
+- The SCD4x NACKs everything if left in a bad state until it's **fully power-cycled**; a soft reset doesn't remove its power.
+- The SCD4x can also drop out of measuring and report "no new data" for ever with no error. That was a field failure in December 2026: CO2 stopped for good with nothing logged. Since kdmp 0.5.0 the driver treats ~15 s with no data as a stall and recovers step by step (restart, restart, reinit, power_down). Each step is a warning in the log file and an event packet. Don't hide or drop these events in `main.py`; the receiver alerts on them.
 - While the SCD4x is in periodic measurement, only `read_measurement`, `get_data_ready_status`, `stop_periodic_measurement` and the ambient-pressure commands are allowed (see `kdmp/CLAUDE.md`). Its temperature reads a few °C high for a minute or two after (re)start.
 - A sender's `send()` never raises: a network error is logged and the main loop carries on.
 - IPv6 on MicroPython 1.29 (Pico 2 W): a socket must be bound to `::` before sending, or every send fails with `EINVAL`. kdmp's senders do this. The global IPv6 address arrives a few seconds after Wi-Fi connects.
 
 ## UDP message format
 
-JSON over UDP to every enabled destination (`MULTICAST` and/or `UNICAST`), one packet per physical sensor reading, all with `type: "reading"`. Several packets can share a `name` (a location).
+JSON over UDP to every enabled destination (`MULTICAST` and/or `UNICAST`), one packet per physical sensor reading, with `type: "reading"` (plus `type: "event"` packets for sensor stalls and recoveries, below). Several packets can share a `name` (a location).
 
 - Each packet carries `model` (`ds18b20`/`ds18s20`/`ds1822`, `sht30`/`sht31`/`sht35`, `scd40`/`scd41`/`scd43`/`scd4x`), `name`, `sensor`, `fw` (`os.uname().release`) and `version` (the `VERSION` constant in `main.py`).
 - It carries only the sensor's **published** quantities (`publish`; model defaults in `DEFAULT_PUBLISH`):
@@ -72,6 +73,17 @@ Firmware older than 2.0.0 sends `type: "temperature"` with no `model`, `humidity
 ```json
 {"type": "reading", "model": "sht30", "name": "LivingRoom", "sensor": "20e80802", "temperature": 22.5, "humidity": 49.9, "offset": -0.5, "rh_offset": 0.0, "fw": "1.24.1", "version": "3.0.0"}
 {"type": "reading", "model": "scd41", "name": "LivingRoom", "sensor": "1cab65073b57", "co2": 466, "fw": "1.24.1", "version": "3.0.0"}
+```
+
+**Event packets (from 3.3.0):** `type: "event"`, sent to the same destinations whatever `publish` says. Each one is the driver's event dict plus `type`, `name`, `uptime_s`, `fw` and `version`.
+- `event` is one of `stall`, `attempt`, `failed`, `recovered`.
+- `action` is one of `restart`, `reinit`, `power_down`.
+- Other fields: `attempt`, `ok`, `took_ms`, `status`, `since_data_s`, `model`, `sensor`.
+
+The exporter counts them, and Grafana alerts on `reinit` and `power_down`, so keep the `event` and `action` names stable.
+
+```json
+{"type": "event", "event": "attempt", "action": "reinit", "attempt": 3, "ok": true, "took_ms": 615, "model": "scd41", "name": "LivingRoom", "sensor": "1cab65073b57", "status": "0x0000", "since_data_s": 52, "uptime_s": 3601, "fw": "1.29.0", "version": "3.3.0"}
 ```
 
 ## What NOT to do
