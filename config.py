@@ -8,6 +8,15 @@ WDT_TIMEOUT_MS = 16000    # RP2040 hardware WDT max is ~8388ms, RP2350 is double
 # attached; "warning" or "off" for production. Absent => "info".
 LOG_LEVEL = "info"
 
+# Log file on the board's flash: warnings, errors, and each boot's and
+# sensor setup's results. It's only written when something goes wrong
+# (plus a few lines per boot), so it doesn't wear the flash. When it
+# reaches LOG_FILE_MAX bytes it's renamed to /log.1.txt and a new one is
+# started. Read it with: mpremote cat :log.txt
+# Absent => "/log.txt". None => off.
+# LOG_FILE = "/log.txt"
+# LOG_FILE_MAX = 8192
+
 # Where readings are sent. Turn on either or both.
 # Addresses must be IP addresses (IPv4 or IPv6), not hostnames.
 #

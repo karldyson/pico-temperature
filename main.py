@@ -8,7 +8,7 @@
 #
 # See the LICENSE file for the full text of the license.
 #
-# Last Updated: November 2026
+# Last Updated: December 2026
 #
 
 import config
@@ -19,18 +19,54 @@ from kdmp import log
 log.set_level(getattr(config, "LOG_LEVEL", "info"))
 _log = log.get("main")
 
+# Keep warnings, errors and sensor setup results in a file on flash, so
+# there's evidence after a problem nobody saw. Absent => /log.txt;
+# None => off. Read it with: mpremote cat :log.txt
+_log_file = getattr(config, "LOG_FILE", "/log.txt")
+if _log_file:
+	log.set_file(_log_file, max_bytes=getattr(config, "LOG_FILE_MAX", 8192))
+
 from kdmp.net.wifi import WiFi
 from kdmp.net.udp import Multicast, Unicast
 from kdmp.sensors.sht3x import SHT3x
 from kdmp.sensors.scd4x import SCD4x
 from kdmp.sensors.ds18b20 import DS18B20
 from onewire import OneWire
-from time import sleep
+from time import sleep, time, ticks_ms
 import json
 import os
+import machine
 from machine import Pin, I2C, WDT
 
 ## Sub routines ##
+
+def reset_cause():
+	"""The name of machine.reset_cause(), e.g. PWRON_RESET or WDT_RESET."""
+	try:
+		cause = machine.reset_cause()
+	except Exception:
+		return "unknown"
+	for name in dir(machine):
+		if name.endswith("_RESET") and getattr(machine, name) == cause:
+			return name
+	return str(cause)
+
+
+def send_events(driver, fallback_name):
+	"""Send each event the driver has queued (stalls, recoveries) to every
+	destination as a type "event" packet. Sent whatever "publish" says."""
+	for ev in driver.events():
+		cfg = resolve(ev["sensor"], fallback_name, ev.get("model"), driver.quantities)
+		packet = {"type": "event"}
+		packet.update(ev)
+		packet["name"] = cfg["name"]
+		packet["uptime_s"] = int(time() - BOOT_TIME)
+		packet["fw"] = FW
+		packet["version"] = VERSION
+		message = json.dumps(packet)
+		_log.debug("Event: %s", message)
+		for sender in senders:
+			sender.send(message)
 
 def build_senders():
 	"""The UDP senders config enables, like build_drivers() for sensors.
@@ -232,10 +268,19 @@ def check_locations():
 
 # Bump this by hand whenever main.py or a deployed kdmp/*.py file changes, before redeploying to units. Sent in every UDP
 # message so unit versions can be tracked without consoling into each device.
-VERSION = "3.2.0"
+VERSION = "3.3.0"
 
 # MicroPython release, also sent in every UDP message
 FW = os.uname().release
+
+# For uptime_s in event packets (time() doesn't wrap like ticks_ms())
+BOOT_TIME = time()
+
+# One line in the log file per boot, so later entries can be matched to
+# it. A large "board up" time means a soft reset (Ctrl-D), which doesn't
+# reset the board's hardware or the sensors.
+_log.record("boot: firmware %s, MicroPython %s, reset cause %s, board up %d s",
+	VERSION, FW, reset_cause(), ticks_ms() // 1000)
 
 led = Pin("LED", Pin.OUT)
 
@@ -327,6 +372,9 @@ while True:
 					sender.send(message)
 			else:
 				_log.debug("Sensor %s: nothing to publish, no packet sent", sensor_id)
+
+		# stalls and recoveries the driver reported during that read
+		send_events(driver, fallback_name)
 
 	# ...and sleep
 	_log.debug("Sleeping for %s seconds", config.SLEEP)

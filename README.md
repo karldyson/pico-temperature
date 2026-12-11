@@ -12,6 +12,8 @@ A Raspberry Pi Pico-based temperature monitoring system that reads from DS18B20 
 - **CO2**: Optional Sensirion SCD4x (SCD40/41/43) CO2 sensor over I2C
 - **Locations**: Several sensors can report under one name, with each quantity (temperature, humidity, CO2) chosen from one of them
 - **Log levels**: Verbose console output for development, quiet in production
+- **Log file**: Warnings, errors and boot lines kept on the board's flash, to read after a problem
+- **Self-recovery**: A CO2 sensor that stops sending data is restarted step by step, and each step is reported in event packets
 
 ## Hardware Requirements
 
@@ -173,6 +175,21 @@ Only the buses that are configured are initialised, so an I2C-only unit should s
 
 ```python
 LOG_LEVEL = "info"   # "debug" with a console attached; "warning" or "off" in production
+LOG_FILE = "/log.txt"   # the default; None turns the log file off
+LOG_FILE_MAX = 8192     # bytes; then it's renamed to /log.1.txt and a new file starts
+```
+
+**The log file** keeps evidence of problems that happened when nobody was watching the console. It's on by default. What goes in it:
+
+- every warning and error, whatever `LOG_LEVEL` is;
+- one line per boot, with the firmware version and why the board started, for example `boot: firmware 3.3.0, MicroPython 1.29.0, reset cause PWRON_RESET, board up 2 s`. A large "board up" time means a soft reset (Ctrl-D), which restarts `main.py` without powering anything off. On the Pico, `WDT_RESET` doesn't always mean the watchdog fired: a `machine.reset()` (including `mpremote reset`) reports it too;
+- one line each time the SCD4x is set up, showing each step's result.
+
+Normal running adds nothing, so the flash isn't worn. Read it with:
+
+```
+mpremote cat :log.txt
+mpremote cat :log.1.txt    # the older file, once the first has filled up
 ```
 
 ## Usage
@@ -184,6 +201,7 @@ LOG_LEVEL = "info"   # "debug" with a console attached; "warning" or "off" in pr
    - Connect to WiFi
    - Read the sensors every 10 seconds (configurable)
    - Send each reading to every enabled destination (multicast and/or unicast)
+   - Recover a sensor that stops sending data, and send event packets about it
 
 ## Data Format
 
@@ -218,6 +236,46 @@ The system sends one JSON message per sensor reading over UDP, to each enabled d
 
 Firmware before 2.1.0 also sent `"type": "status"` packets carrying IoTPlotter feed results. Those are gone now that the feed has been removed.
 
+### Event packets (from 3.3.0)
+
+When a sensor gets stuck and the firmware tries to recover it, it sends `"type": "event"` packets to the same destinations. Today only the SCD4x sends them. They're sent even if the sensor publishes nothing. A receiver that only wants readings should ignore any `type` other than `"reading"`.
+
+```json
+{"type": "event", "event": "attempt", "action": "reinit", "attempt": 3, "ok": true, "took_ms": 615,
+ "model": "scd41", "name": "LivingRoom", "sensor": "1cab65073b57", "status": "0x0000",
+ "since_data_s": 52, "uptime_s": 3601, "fw": "1.29.0", "version": "3.3.0"}
+```
+
+- `event`:
+  - `stall`: no new data for longer than about 15 s;
+  - `attempt`: a recovery attempt;
+  - `failed`: about 15 s after an attempt, still no data;
+  - `recovered`: data is back.
+- `action` (not on `stall`): what the attempt did, in the order tried:
+  - `restart` (twice): stop and start the sensor;
+  - `reinit`: reload the sensor's saved settings;
+  - `power_down`: switch the sensor's insides off and on (SCD41/SCD43 only).
+
+  On `recovered`, it's the last attempt made, so the one that worked.
+- `attempt`: the attempt number in this episode, from 1.
+- `ok` (on `attempt` only): whether the sensor accepted the commands. That's not the same as recovering.
+- `took_ms` (on `attempt` only): how long the attempt took.
+- `status`: the sensor's raw data-ready word, for diagnosis.
+- `since_data_s`: seconds since the last good reading.
+- `uptime_s`: seconds since the unit booted.
+
+### When the SCD4x stops sending data
+
+If no new data arrives for about 15 s, it counts as a stall. The firmware then tries, each time about 15 s passes with still no data:
+
+1. `restart`, twice;
+2. `reinit`;
+3. `power_down` (SCD41/SCD43 only).
+
+After that, it repeats the last step with growing gaps, from 1 minute up to 1 hour. Each step is a warning in the console log and the log file, and an event packet.
+
+If even `power_down` doesn't help, the sensor needs its power removed. Note that this only happens if the unit is really unplugged: check that the sensor isn't powered from somewhere else.
+
 ## Network Configuration
 
 Readings go to every destination you turn on: a multicast group, one or more hosts by unicast, or both. Each packet is the same; only where it goes differs.
@@ -251,8 +309,9 @@ UNICAST = [{"host": "192.0.2.10", "port": 11235}, {"host": "2001:db8::10", "port
 - Ensure network allows Pico connections
 
 ### SCD4x not reading
-- The first loop after boot logs "no new data yet": the sensor makes a new reading every ~5 s.
-- After repeated failures the firmware re-initialises the sensor. If it logs that a full power cycle may be needed, unplug the unit: a soft reset doesn't remove the sensor's power.
+- The first loop after boot may have no CO2 reading: the sensor makes a new reading every ~5 s.
+- If it stops sending data, the firmware tries to recover it by itself (see [When the SCD4x stops sending data](#when-the-scd4x-stops-sending-data)). Check the log file (`mpremote cat :log.txt`) for what happened.
+- If it logs that a full power cycle may be needed, unplug the unit: a soft reset doesn't remove the sensor's power.
 - Its temperature reads a few degrees high for a minute or two after start-up (self-heating). That's one reason it publishes only CO2 by default.
 
 ### No UDP data received
